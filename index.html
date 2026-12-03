@@ -792,6 +792,106 @@
       color: var(--skydio-blue-darkest);
       margin: 0 0 0.25rem;
     }
+
+    /* Missed-card tracking */
+    .grade-row {
+      display: flex;
+      gap: 0.6rem;
+      justify-content: center;
+      width: min(100%, 42rem);
+      margin: 0.85rem 0 0.25rem;
+    }
+
+    .grade-btn {
+      flex: 1 1 0;
+      max-width: 14rem;
+      padding: 0.6rem 0.9rem;
+      font-weight: 600;
+      font-size: 0.95rem;
+    }
+
+    .grade-btn.miss {
+      border-color: #f0b8b8;
+      color: #a12626;
+      background: #fff6f6;
+    }
+
+    .grade-btn.miss:hover {
+      background: #ffe8e8;
+      border-color: #d33;
+    }
+
+    .grade-btn.got {
+      border-color: #a9dcb8;
+      color: #17663a;
+      background: #f3fcf6;
+    }
+
+    .grade-btn.got:hover {
+      background: #e2f7e9;
+      border-color: #2a9d55;
+    }
+
+    .grade-btn kbd {
+      margin-left: 0.35rem;
+    }
+
+    .missed-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem 0.85rem;
+      align-items: center;
+      justify-content: center;
+      width: min(100%, 42rem);
+      margin-bottom: 0.75rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .missed-bar label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      cursor: pointer;
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .missed-bar .missed-count {
+      color: #a12626;
+      font-weight: 600;
+    }
+
+    .missed-bar button {
+      padding: 0.25rem 0.6rem;
+      font-size: 0.78rem;
+    }
+
+    .missed-badge {
+      position: absolute;
+      top: 0.7rem;
+      right: 0.9rem;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: #a12626;
+      background: #ffeaea;
+      border: 1px solid #f0b8b8;
+      border-radius: 999px;
+      padding: 0.1rem 0.5rem;
+    }
+
+    .category-missed {
+      font-size: 0.75rem;
+      color: #a12626;
+      font-weight: 600;
+    }
+
+    .category-card.missed-card {
+      border-color: #f0b8b8;
+      background: #fffafa;
+    }
   </style>
 </head>
 
@@ -808,7 +908,8 @@
     <p class="category-title" id="categoryTitle"></p>
     <p class="sub" id="subLine">FAA small UAS (sUAS) — tap card or press <kbd>Space</kbd> to flip ·
       <kbd>←</kbd><kbd>→</kbd> navigate ·
-      <kbd>S</kbd> shuffle · <kbd>R</kbd> random · references (eCFR, FAA, PHAK) on the back
+      <kbd>S</kbd> shuffle · <kbd>R</kbd> random · <kbd>X</kbd> missed it · <kbd>C</kbd> got it ·
+      <kbd>M</kbd> missed only · references (eCFR, FAA, PHAK) on the back
     </p>
     <div class="exam-setup" id="examSetup">
       <label for="examLength">Practice exam</label>
@@ -835,6 +936,11 @@
     <div class="search"><input type="search" id="filter" placeholder="Filter cards (question or answer)…"
         autocomplete="off" /></div>
     <div class="progress" id="progress"></div>
+    <div class="missed-bar" id="missedBar">
+      <label><input type="checkbox" id="missedOnly" /> Missed only</label>
+      <span class="missed-count" id="missedCount"></span>
+      <button type="button" id="clearMissed">Reset missed</button>
+    </div>
     <div class="toolbar" id="mainToolbar">
       <button type="button" id="prev">← Prev</button>
       <button type="button" class="primary" id="flip">Flip</button>
@@ -846,11 +952,13 @@
       <div class="card" id="card" role="button" tabindex="0" aria-label="Flashcard. Click to flip.">
         <div class="face front">
           <span class="face-label">Question</span>
+          <span class="missed-badge" id="missedBadgeFront" hidden>Missed</span>
           <p class="face-body" id="q"></p>
         </div>
         <div class="face back">
           <div class="back-inner">
             <span class="face-label">Answer</span>
+            <span class="missed-badge" id="missedBadgeBack" hidden>Missed</span>
             <p class="answer-text" id="a"></p>
             <button type="button" class="ctx-toggle" id="ctxToggle" hidden>More context <span
                 class="ctx-arrow">▼</span></button>
@@ -859,6 +967,10 @@
           </div>
         </div>
       </div>
+    </div>
+    <div class="grade-row" id="gradeRow">
+      <button type="button" class="grade-btn miss" id="markMissed">✗ Missed it<kbd>X</kbd></button>
+      <button type="button" class="grade-btn got" id="markGot">✓ Got it<kbd>C</kbd></button>
     </div>
     <div class="wx-ref" id="wxRef" hidden>
       <button type="button" class="wx-ref-toggle" id="wxRefToggle">
@@ -3571,6 +3683,46 @@
       let index = 0;
       let filtered = deck;
 
+      /* Missed-card tracking. A card is "missed" from the time you mark it
+         missed until you mark it got it. Stored per browser in localStorage. */
+      const MISSED_KEY = "p107_missed_v1";
+      let missedOnly = false;
+
+      function cardId(c) {
+        const str = c.q + "\n" + c.a;
+        let h = 5381;
+        for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+        return (h >>> 0).toString(36);
+      }
+
+      function loadMissed() {
+        try {
+          const raw = localStorage.getItem(MISSED_KEY);
+          const obj = raw ? JSON.parse(raw) : {};
+          return obj && typeof obj === "object" ? obj : {};
+        } catch (e) {
+          return {};
+        }
+      }
+
+      let missed = loadMissed();
+
+      function saveMissed() {
+        try {
+          localStorage.setItem(MISSED_KEY, JSON.stringify(missed));
+        } catch (e) { /* storage blocked; tracking lasts for this visit only */ }
+      }
+
+      function isMissed(c) {
+        return Object.prototype.hasOwnProperty.call(missed, cardId(c));
+      }
+
+      function missedCountIn(cards) {
+        let n = 0;
+        for (let i = 0; i < cards.length; i++) if (isMissed(cards[i])) n++;
+        return n;
+      }
+
       let examActive = false;
       let examList = [];
       let examIdx = 0;
@@ -3615,6 +3767,15 @@
       const elAirspaceRefToggle = document.getElementById("airspaceRefToggle");
       const elCtxToggle = document.getElementById("ctxToggle");
       const elCtxBody = document.getElementById("ctxBody");
+      const elMissedBar = document.getElementById("missedBar");
+      const elMissedOnly = document.getElementById("missedOnly");
+      const elMissedCount = document.getElementById("missedCount");
+      const elClearMissed = document.getElementById("clearMissed");
+      const elGradeRow = document.getElementById("gradeRow");
+      const elMarkMissed = document.getElementById("markMissed");
+      const elMarkGot = document.getElementById("markGot");
+      const elMissedBadgeFront = document.getElementById("missedBadgeFront");
+      const elMissedBadgeBack = document.getElementById("missedBadgeBack");
 
       elCtxToggle.addEventListener("click", function (e) {
         e.stopPropagation();
@@ -3936,9 +4097,18 @@
         elFlip.textContent = "Flip";
         elFlip.disabled = false;
         elCard.classList.remove("no-flip");
+        updateMissedBar();
         if (filtered.length === 0) {
-          elQ.textContent = "No cards match filter.";
-          elA.textContent = "Clear the search box.";
+          elMissedBadgeFront.hidden = true;
+          elMissedBadgeBack.hidden = true;
+          elGradeRow.hidden = true;
+          if (missedOnly && !elFilter.value.trim()) {
+            elQ.textContent = "No missed cards here. Nice work! 🎉";
+            elA.textContent = "Uncheck \"Missed only\" to go through the full deck.";
+          } else {
+            elQ.textContent = "No cards match filter.";
+            elA.textContent = "Clear the search box.";
+          }
           elRefs.innerHTML = "";
           elProgress.textContent = "0 / 0";
           elCount.textContent = "Total in deck: " + deck.length;
@@ -3948,6 +4118,10 @@
         if (index >= filtered.length) index = filtered.length - 1;
         if (index < 0) index = 0;
         const c = filtered[index];
+        elGradeRow.hidden = false;
+        const cMissed = isMissed(c);
+        elMissedBadgeFront.hidden = !cMissed;
+        elMissedBadgeBack.hidden = !cMissed;
         if (c.svg) {
           elQ.innerHTML = '<div class="card-svg">' + c.svg + '<div class="card-svg-label">' + escapeHtml(c.q) + '</div></div>';
         } else {
@@ -3966,7 +4140,8 @@
         }
         const links = collectRefs(c.q, c.a, c.links);
         elRefs.innerHTML = renderRefsHtml(links);
-        elProgress.textContent = index + 1 + " / " + filtered.length + " (showing)";
+        elProgress.textContent =
+          index + 1 + " / " + filtered.length + (missedOnly ? " missed cards" : " (showing)");
         elCount.textContent =
           "Full deck: " + deck.length + " cards · " + CARDS_CLEAN.length + " topics";
         elCard.classList.remove("flipped");
@@ -3985,8 +4160,53 @@
             );
           });
         }
+        if (missedOnly) filtered = filtered.filter(isMissed);
         index = 0;
         show();
+      }
+
+      function updateMissedBar() {
+        const n = missedCountIn(deck);
+        elMissedCount.textContent = n === 0 ? "No missed cards" : n + " missed";
+        elClearMissed.hidden = n === 0;
+      }
+
+      function setMissedOnly(on) {
+        missedOnly = on;
+        elMissedOnly.checked = on;
+        applyFilter();
+      }
+
+      /* Grade the current card, then move on. */
+      function grade(gotIt) {
+        if (examActive || filtered.length === 0) return;
+        const c = filtered[index];
+        const id = cardId(c);
+        if (gotIt) delete missed[id];
+        else missed[id] = Date.now();
+        saveMissed();
+        if (missedOnly && gotIt) {
+          // Cleared: drop it from the missed list; the next card slides into this slot.
+          filtered.splice(index, 1);
+          if (index >= filtered.length) index = 0;
+          if (filtered.length === 0) {
+            elCard.classList.remove("flipped");
+            show();
+          } else {
+            advanceTo(index);
+          }
+        } else {
+          advanceTo((index + 1) % filtered.length);
+        }
+      }
+
+      function clearMissed() {
+        const n = missedCountIn(deck);
+        if (n === 0) return;
+        if (!window.confirm("Clear all " + n + " missed cards in this deck?")) return;
+        for (let i = 0; i < deck.length; i++) delete missed[cardId(deck[i])];
+        saveMissed();
+        applyFilter();
       }
 
       function updateExamFlipButtonLabel() {
@@ -4060,6 +4280,18 @@
         prev();
       });
       document.getElementById("shuffle").addEventListener("click", shuffle);
+      elMarkMissed.addEventListener("click", function (e) {
+        e.stopPropagation();
+        grade(false);
+      });
+      elMarkGot.addEventListener("click", function (e) {
+        e.stopPropagation();
+        grade(true);
+      });
+      elMissedOnly.addEventListener("change", function () {
+        setMissedOnly(elMissedOnly.checked);
+      });
+      elClearMissed.addEventListener("click", clearMissed);
       document.getElementById("random").addEventListener("click", randomCard);
 
       elExamStart.addEventListener("click", startExam);
@@ -4131,6 +4363,9 @@
         else if (e.key === "ArrowLeft") prev();
         else if (e.key === "s" || e.key === "S") shuffle();
         else if (e.key === "r" || e.key === "R") randomCard();
+        else if (e.key === "x" || e.key === "X") grade(false);
+        else if (e.key === "c" || e.key === "C") grade(true);
+        else if (e.key === "m" || e.key === "M") setMissedOnly(!missedOnly);
       });
 
       var urlParams = new URLSearchParams(window.location.search);
@@ -4145,7 +4380,9 @@
         elStudyView.hidden = true;
         var grid = document.getElementById("categoryGrid");
         CATEGORIES.forEach(function (cat) {
-          var count = CARDS_CLEAN.filter(function (c) { return classifyCard(c) === cat.id; }).length;
+          var catCards = CARDS_CLEAN.filter(function (c) { return classifyCard(c) === cat.id; });
+          var count = catCards.length;
+          var catMissed = missedCountIn(catCards);
           var a = document.createElement("a");
           a.href = "?cat=" + cat.id;
           a.className = "category-card";
@@ -4153,9 +4390,21 @@
             '<span class="category-icon">' + cat.icon + '</span>' +
             '<span class="category-label">' + escapeHtml(cat.label) + '</span>' +
             '<span class="category-desc">' + escapeHtml(cat.desc) + '</span>' +
-            '<span class="category-count">' + count + ' cards</span>';
+            '<span class="category-count">' + count + ' cards</span>' +
+            (catMissed ? '<span class="category-missed">' + catMissed + ' missed</span>' : '');
           grid.appendChild(a);
         });
+        var totalMissed = missedCountIn(CARDS_CLEAN);
+        var missedLink = document.createElement("a");
+        missedLink.href = "?cat=missed";
+        missedLink.className = "category-card missed-card";
+        missedLink.innerHTML =
+          '<span class="category-icon">🔁</span>' +
+          '<span class="category-label">Missed Cards</span>' +
+          '<span class="category-desc">Every card you marked missed, until you get it right</span>' +
+          '<span class="category-count" style="color:#a12626">' +
+          (totalMissed ? totalMissed + ' to review' : 'None yet') + '</span>';
+        grid.insertBefore(missedLink, grid.firstChild);
         var examLink = document.createElement("a");
         examLink.href = "?cat=exam";
         examLink.className = "category-card";
@@ -4189,6 +4438,8 @@
           "<kbd>Space</kbd> flip · <kbd>Enter</kbd> next question";
         subLineStudyHtml = elSubLine.innerHTML;
         document.querySelector(".search").hidden = true;
+        elMissedBar.hidden = true;
+        elGradeRow.hidden = true;
         document.getElementById("mainToolbar").hidden = true;
         elProgress.hidden = true;
         elCount.hidden = true;
@@ -4208,7 +4459,12 @@
         elAirspaceRef.classList.add("open");
       }
 
-      if (activeCat !== "all") {
+      if (activeCat === "missed") {
+        elCategoryTitle.textContent = "🔁 Missed Cards";
+        document.title = "Missed Cards — Part 107 Flashcards";
+        missedOnly = true;
+        elMissedOnly.checked = true;
+      } else if (activeCat !== "all") {
         var catInfo = CATEGORIES.find(function (c) { return c.id === activeCat; });
         if (catInfo) {
           elCategoryTitle.textContent = catInfo.icon + " " + catInfo.label;
@@ -4221,9 +4477,7 @@
       }
 
       shuffleDeckInPlace(deck);
-      filtered = deck.slice();
-      index = 0;
-      show();
+      applyFilter();
     })();
   </script>
 </body>
